@@ -1,0 +1,22 @@
+name: Publicar descarga experimental
+on:
+  push:
+    paths:
+      - '.github/workflows/publicar-descarga.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar artefacto y publicar version experimental
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh api repos/$GH_REPO/actions/artifacts/15990019718/zip > AzerothCore-Windows-experimental.zip
+          test "$(stat -c%s AzerothCore-Windows-experimental.zip)" -gt 100000000
+          gh release create experimental-build-2 AzerothCore-Windows-experimental.zip --target 0fb7bce438d276183137ea6d14ebce4b8019229b --title 'AzerothCore Windows - experimental' --prerelease --notes 'Compilacion experimental. No sustituye un servidor existente. Requiere bases de datos, MySQL y datos extraidos del cliente. AIO con ALE no ha sido validado.'
