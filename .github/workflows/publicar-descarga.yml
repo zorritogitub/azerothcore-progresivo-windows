@@ -1,10 +1,9 @@
 name: Publicar descarga experimental
 on:
-  push:
-    paths:
-      - '.github/workflows/publicar-descarga.yml'
   workflow_dispatch:
-permissions: write-all
+permissions:
+  contents: write
+  actions: read
 jobs:
   publicar:
     runs-on: ubuntu-latest
