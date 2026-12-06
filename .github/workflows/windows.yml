@@ -1,0 +1,140 @@
+name: Compilar AzerothCore Windows
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/windows.yml'
+      - 'azerothcore-progression-3stage-prototype.zip'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 180
+    env:
+      BOOST_ROOT: C:\local\boost_1_87_0
+    steps:
+      - name: Descargar proyecto
+        uses: actions/checkout@v4
+      - name: Descargar AzerothCore
+        uses: actions/checkout@v4
+        with:
+          repository: azerothcore/azerothcore-wotlk
+          ref: b56bb6ad83de0607eb4510171f85f6a8c81fd092
+          path: core
+          submodules: recursive
+      - name: Descargar ALE
+        uses: actions/checkout@v4
+        with:
+          repository: azerothcore/mod-ale
+          ref: a186f5997d953b6ccaf7861d6ab4472db4ef8d52
+          path: core/modules/mod-ale
+          submodules: recursive
+      - name: Descargar Transmog
+        uses: actions/checkout@v4
+        with:
+          repository: azerothcore/mod-transmog
+          ref: c13689cbaba4f53f0cfcfaa1fd83a0dae5b36582
+          path: core/modules/mod-transmog
+      - name: Descargar AIO
+        uses: actions/checkout@v4
+        with:
+          repository: Rochet2/AIO
+          ref: 087e279cdf90ff5d4343dc1569e9d3c3c5cc8548
+          path: aio
+      - name: Instalar progresion
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Expand-Archive -LiteralPath 'azerothcore-progression-3stage-prototype.zip' -DestinationPath 'temp-module' -Force
+          Move-Item 'temp-module/mod-progression-3stage' 'core/modules/mod-progression'
+          if (-not (Test-Path 'core/modules/mod-progression/src/mod_progression.cpp')) { throw 'Falta progresion' }
+      - name: Cache de dependencias
+        uses: actions/cache@v4
+        with:
+          path: |
+            C:\local\boost_1_87_0
+            C:\tools\mysql\current
+          key: windows-deps-boost187-mysql849-v1
+      - name: Preparar Boost, MySQL y OpenSSL
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Test-Path 'C:\local\boost_1_87_0\boost\version.hpp')) {
+            $boostExe = Join-Path $env:RUNNER_TEMP 'boost.exe'
+            $url = 'https://downloads.sourceforge.net/project/boost/boost-binaries/1.87.0/boost_1_87_0-msvc-14.3-64.exe'
+            for ($i=1; $i -le 3; $i++) {
+              try {
+                Invoke-WebRequest -Uri $url -OutFile $boostExe -UserAgent 'azerothcore-ci' -ConnectionTimeoutSeconds 60 -OperationTimeoutSeconds 60
+                if ((Get-Item $boostExe).Length -lt 50MB) { throw 'Descarga de Boost incompleta' }
+                break
+              } catch { if ($i -eq 3) { throw }; Start-Sleep 15 }
+            }
+            $p = Start-Process -FilePath $boostExe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/DIR=C:\local\boost_1_87_0' -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "Boost fallo: $($p.ExitCode)" }
+          }
+          if (-not (Test-Path 'C:\local\boost_1_87_0\lib64-msvc-14.3')) { throw 'Faltan librerias Boost' }
+          if (-not (Test-Path 'C:\tools\mysql\current\lib\mysqlclient.lib')) {
+            $file = Join-Path $env:RUNNER_TEMP 'mysql.zip'
+            Invoke-WebRequest -Uri 'https://cdn.mysql.com/archives/mysql-8.4/mysql-8.4.9-winx64.zip' -OutFile $file -UserAgent 'Mozilla/5.0'
+            if ((Get-Item $file).Length -lt 50MB) { throw 'Descarga MySQL incompleta' }
+            New-Item -ItemType Directory -Force 'C:\tools\mysql' | Out-Null
+            Expand-Archive $file -DestinationPath 'C:\tools\mysql' -Force
+            if (Test-Path 'C:\tools\mysql\current') { Remove-Item 'C:\tools\mysql\current' -Recurse -Force }
+            Rename-Item 'C:\tools\mysql\mysql-8.4.9-winx64' 'current'
+          }
+          if (-not (Test-Path 'C:\tools\mysql\current\lib\mysqlclient.lib')) { throw 'Falta mysqlclient.lib' }
+          $ssl = @($env:OPENSSL_ROOT_DIR,'C:\Program Files\OpenSSL','C:\Program Files\OpenSSL-Win64') | Where-Object { $_ -and (Test-Path (Join-Path $_ 'include\openssl\opensslv.h')) } | Select-Object -First 1
+          if (-not $ssl) { throw 'No se encuentra OpenSSL' }
+          "OPENSSL_ROOT_DIR=$ssl" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Compilar servidor y herramientas
+        shell: bash
+        working-directory: core
+        run: |
+          export CTOOLS_BUILD=all
+          ./acore.sh compiler build
+      - name: Preparar archivos y verificar ejecutables
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bin = Get-ChildItem core/env/dist -Filter worldserver.exe -Recurse | Select-Object -First 1
+          if (-not $bin) { throw 'No se genero worldserver.exe' }
+          if (-not (Test-Path (Join-Path $bin.DirectoryName 'authserver.exe'))) { throw 'No se genero authserver.exe' }
+          New-Item -ItemType Directory -Force 'package' | Out-Null
+          Copy-Item 'core/env/dist/*' 'package/' -Recurse -Force
+          $pkgBin = (Get-ChildItem package -Filter worldserver.exe -Recurse | Select-Object -First 1).DirectoryName
+          New-Item -ItemType Directory -Force (Join-Path $pkgBin 'lua_scripts') | Out-Null
+          Copy-Item 'aio/AIO_Server/*' (Join-Path $pkgBin 'lua_scripts') -Recurse -Force
+          Copy-Item 'aio/AIO_Client' 'package/AIO_Client' -Recurse -Force
+          Copy-Item 'C:\tools\mysql\current\lib\libmysql.dll' $pkgBin -Force
+          foreach ($name in @('libcrypto-3-x64.dll','libssl-3-x64.dll','legacy.dll')) {
+            $f = Get-ChildItem $env:OPENSSL_ROOT_DIR -Filter $name -Recurse | Select-Object -First 1
+            if ($f) { Copy-Item $f.FullName $pkgBin -Force } else { Write-Warning "No encontrado: $name" }
+          }
+          New-Item -ItemType Directory -Force 'package/source' | Out-Null
+          Copy-Item 'core/data' 'package/source/data' -Recurse -Force
+          New-Item -ItemType Directory -Force 'package/source/modules' | Out-Null
+          foreach ($mod in @('mod-progression','mod-ale','mod-transmog')) {
+            $dest = "package/source/modules/$mod"
+            New-Item -ItemType Directory -Force $dest | Out-Null
+            foreach ($part in @('src','sql','data','conf','LICENSE')) {
+              $p = "core/modules/$mod/$part"
+              if (Test-Path $p) { Copy-Item $p $dest -Recurse -Force }
+            }
+          }
+          @'
+          BUILD EXPERIMENTAL: no sustituir un servidor existente.
+          Requiere MySQL, datos del cliente y configuracion de cuentas, rutas y bases.
+          Configurar SourceDirectory a la ruta absoluta de source y MySQLExecutable a mysql.exe.
+          Progression.Stage: 0 Vanilla, 1 TBC, 2 WotLK. SQL acumulativo; no retroceder sin respaldo.
+          AIO_Server esta en lua_scripts; AIO_Client va en Interface/AddOns del cliente 3.3.5a.
+          ALE advierte que scripts Eluna no siempre son compatibles: AIO no ha sido validado.
+          Este paquete no incluye mapas/dbc/vmaps/mmaps extraidos ni una base de datos lista.
+          '@ | Set-Content 'package/LEEME.txt' -Encoding UTF8
+      - name: Subir paquete de prueba
+        uses: actions/upload-artifact@v4
+        with:
+          name: AzerothCore-Windows-experimental
+          path: package/
+          if-no-files-found: error
+          retention-days: 14
