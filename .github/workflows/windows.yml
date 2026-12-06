@@ -97,12 +97,19 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $bin = Get-ChildItem core/env/dist -Filter worldserver.exe -Recurse | Select-Object -First 1
-          if (-not $bin) { throw 'No se genero worldserver.exe' }
-          if (-not (Test-Path (Join-Path $bin.DirectoryName 'authserver.exe'))) { throw 'No se genero authserver.exe' }
-          New-Item -ItemType Directory -Force 'package' | Out-Null
-          Copy-Item 'core/env/dist/*' 'package/' -Recurse -Force
-          $pkgBin = (Get-ChildItem package -Filter worldserver.exe -Recurse | Select-Object -First 1).DirectoryName
+          # MSYS/Windows puede instalar fuera de env/dist: buscar en todo el checkout.
+          $bin = Get-ChildItem 'core' -Filter 'worldserver.exe' -File -Recurse | Select-Object -First 1
+          if (-not $bin) {
+            Get-ChildItem 'core' -Directory | Select-Object FullName
+            throw 'No se encontro worldserver.exe en ningun directorio del checkout.'
+          }
+          $auth = Join-Path $bin.DirectoryName 'authserver.exe'
+          if (-not (Test-Path $auth)) { throw "Falta authserver.exe junto a $($bin.FullName)" }
+          New-Item -ItemType Directory -Force 'package/server' | Out-Null
+          if (Test-Path 'core/env/dist') { Copy-Item 'core/env/dist/*' 'package/server/' -Recurse -Force }
+          $pkgBin = Join-Path 'package/server' 'bin'
+          New-Item -ItemType Directory -Force $pkgBin | Out-Null
+          Copy-Item (Join-Path $bin.DirectoryName '*') $pkgBin -Recurse -Force
           New-Item -ItemType Directory -Force (Join-Path $pkgBin 'lua_scripts') | Out-Null
           Copy-Item 'aio/AIO_Server/*' (Join-Path $pkgBin 'lua_scripts') -Recurse -Force
           Copy-Item 'aio/AIO_Client' 'package/AIO_Client' -Recurse -Force
@@ -118,17 +125,17 @@ jobs:
             $dest = "package/source/modules/$mod"
             New-Item -ItemType Directory -Force $dest | Out-Null
             foreach ($part in @('src','sql','data','conf','LICENSE')) {
-              $p = "core/modules/$mod/$part"
-              if (Test-Path $p) { Copy-Item $p $dest -Recurse -Force }
+              $modulePart = "core/modules/$mod/$part"
+              if (Test-Path $modulePart) { Copy-Item $modulePart $dest -Recurse -Force }
             }
           }
           @'
           BUILD EXPERIMENTAL: no sustituir un servidor existente.
           Requiere MySQL, datos del cliente y configuracion de cuentas, rutas y bases.
-          Configurar SourceDirectory a la ruta absoluta de source y MySQLExecutable a mysql.exe.
+          Configurar SourceDirectory al directorio source incluido y MySQLExecutable a mysql.exe.
           Progression.Stage: 0 Vanilla, 1 TBC, 2 WotLK. SQL acumulativo; no retroceder sin respaldo.
-          AIO_Server esta en lua_scripts; AIO_Client va en Interface/AddOns del cliente 3.3.5a.
-          ALE advierte que scripts Eluna no siempre son compatibles: AIO no ha sido validado.
+          AIO_Server esta en server/bin/lua_scripts; AIO_Client va en Interface/AddOns del cliente 3.3.5a.
+          ALE advierte diferencias frente a Eluna: AIO se incluye pero su compatibilidad no se ha validado.
           Este paquete no incluye mapas/dbc/vmaps/mmaps extraidos ni una base de datos lista.
           '@ | Set-Content 'package/LEEME.txt' -Encoding UTF8
       - name: Subir paquete de prueba
