@@ -1,0 +1,19 @@
+name: Transferir compilacion para publicar
+on: workflow_dispatch
+permissions:
+  actions: read
+jobs:
+  transferir:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar y transferir temporalmente
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh api repos/$GH_REPO/actions/artifacts/16003214584/zip > AzerothCore-Windows-experimental.zip
+          test "$(stat -c%s AzerothCore-Windows-experimental.zip)" -gt 200000000
+          sha256sum AzerothCore-Windows-experimental.zip
+          curl -fsS --retry 2 --max-time 600 -F 'reqtype=fileupload' -F 'time=72h' -F 'fileToUpload=@AzerothCore-Windows-experimental.zip' https://litterbox.catbox.moe/resources/internals/api.php
+          echo
